@@ -499,3 +499,42 @@ export async function saveFix(payerId: string, code: string, fix: string): Promi
   const { error } = await supabase.rpc('set_rep_code_fix', { p_payer: payerId, p_code: code, p_fix: fix })
   if (error) throw error
 }
+
+export interface SaveCheck {
+  ok: boolean
+  problems: string[]
+  /** จำนวนรายการที่อ่านกลับจากฐานข้อมูลได้จริง */
+  count: number
+}
+
+/**
+ * ตรวจย้อนหลังหลังบันทึก REP: อ่าน rep_files + rep_items กลับมาเทียบกับสิ่งที่ตั้งใจบันทึก
+ * - จำนวน encounter, encounter ที่ขาด/เกิน, ยอดรวม total_amount
+ * ใช้ยืนยันว่าข้อมูลเข้าฐานจริง ไม่ใช่แค่ไม่มี error ตอน upsert
+ */
+export async function verifyRepSave(rep: RepFile, expectedEnc: number[], expectedTotal: number): Promise<SaveCheck> {
+  const problems: string[] = []
+  let file: { file: SavedFile; generated: number } | null
+  let items: SavedItem[]
+  try {
+    file = await findSavedFile(rep.hospCode, rep.repNo)
+    if (!file) return { ok: false, problems: ['ไม่พบเอกสาร REP ในฐานข้อมูลหลังบันทึก'], count: 0 }
+    items = await loadSavedItems(file.file.id)
+  } catch (e) {
+    return { ok: false, problems: [`อ่านข้อมูลกลับมาตรวจไม่ได้: ${(e as { message?: string })?.message ?? String(e)}`], count: 0 }
+  }
+
+  const want = new Set(expectedEnc)
+  const got = new Set(items.map((i) => Number(i.encounter_id)))
+  const missing = [...want].filter((e) => !got.has(e))
+  const extra = [...got].filter((e) => !want.has(e))
+  if (missing.length > 0) problems.push(`ขาดในระบบ ${missing.length} เคส: ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? ' …' : ''}`)
+  if (extra.length > 0) problems.push(`มีในระบบแต่ไม่อยู่ในไฟล์นี้ ${extra.length} เคส (อาจเป็นข้อมูลจากการบันทึกครั้งก่อน): ${extra.slice(0, 10).join(', ')}${extra.length > 10 ? ' …' : ''}`)
+
+  const sumDb = Math.round(items.reduce((s, i) => s + (i.total_amount ?? 0), 0) * 100) / 100
+  const sumExp = Math.round(expectedTotal * 100) / 100
+  if (missing.length === 0 && extra.length === 0 && Math.abs(sumDb - sumExp) > 0.005) {
+    problems.push(`ยอดรวมในระบบ ${sumDb.toFixed(2)} ไม่ตรงกับยอดในไฟล์ ${sumExp.toFixed(2)}`)
+  }
+  return { ok: problems.length === 0, problems, count: items.length }
+}
