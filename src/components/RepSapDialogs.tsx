@@ -18,6 +18,7 @@ import {
   matchEncounters,
   saveRep,
   updateMatches,
+  verifyRepSave,
   type DupInfo,
   type MatchResult,
   type SavedFile,
@@ -188,14 +189,24 @@ function SaveTab({ onSaved }: { onSaved: () => void }) {
     if (!rep) return
     setSaving(true)
     setError(null)
+    setDone(null)
+    // คำนวณสิ่งที่ "ควรจะ" อยู่ในระบบก่อนบันทึก แล้วเอาไปเทียบกับที่อ่านกลับมาจริง
+    const expectedEnc = rows.filter((r) => !skip.has(r.enc)).map((r) => r.enc)
+    const expectedTotal = rep.items.filter((i) => !skip.has(i.encounterId)).reduce((s, i) => s + i.paid, 0)
     try {
       const r = await saveRep(rep, fileName, matches, { skip, dups })
-      setDone(
+      const check = await verifyRepSave(rep, expectedEnc, expectedTotal)
+      const summary =
         `บันทึก REP เลขที่ ${rep.repNo} แล้ว ${r.saved} รายการ (ผ่าน ${rep.items.length} · ไม่ผ่าน ${rep.notPassed.length})` +
-          ` · แยกรหัสที่ต้องแก้ ${r.codes} รหัส` +
-          (r.skipped > 0 ? ` · ข้าม ${r.skipped} รายการที่เลือกข้าม` : '') +
-          (r.newMasterCodes > 0 ? ` · เพิ่มรหัสใหม่เข้า master C ${r.newMasterCodes} รหัส` : ''),
-      )
+        ` · แยกรหัสที่ต้องแก้ ${r.codes} รหัส` +
+        (r.skipped > 0 ? ` · ข้าม ${r.skipped} รายการที่เลือกข้าม` : '') +
+        (r.newMasterCodes > 0 ? ` · เพิ่มรหัสใหม่เข้า master C ${r.newMasterCodes} รหัส` : '')
+      if (check.ok) {
+        setDone(`${summary} · ✓ ตรวจย้อนหลังแล้ว ข้อมูลในระบบตรงกับไฟล์ (${check.count} รายการ)`)
+      } else {
+        setError(`บันทึกแล้วแต่การตรวจสอบไม่ผ่าน: ${check.problems.join(' · ')} — กรุณาลองบันทึกอีกครั้ง หรือแจ้งผู้ดูแลระบบ`)
+        setDone(summary)
+      }
       setExisting(await findSavedFile(rep.hospCode, rep.repNo))
       setSkip(new Set())
       onSaved()
@@ -228,12 +239,23 @@ function SaveTab({ onSaved }: { onSaved: () => void }) {
         <Button type="button" onClick={() => fileRef.current?.click()} disabled={loading}>
           {loading ? 'กำลังอ่านและจับคู่…' : 'เลือกไฟล์ REP / e-claim (.xls)'}
         </Button>
+        {rep && !loading && (
+          <Button type="button" onClick={() => void save()} disabled={saving}>
+            {saving ? 'กำลังบันทึก…' : `บันทึกผลตอบกลับลงระบบ (${rows.length - skip.size} รายการ)`}
+          </Button>
+        )}
+        {rep && !loading && rep.rawText && (
+          <Button type="button" variant="outline" onClick={() => setShowRaw((v) => !v)}>
+            {showRaw ? 'ซ่อนต้นฉบับ REP' : 'ดูต้นฉบับ REP (แบบ Notepad)'}
+          </Button>
+        )}
         {rep && (
           <span className="text-sm text-ink/70">
             {fileName} · {eclaimKind ? `e-claim ${ECLAIM_LABEL[eclaimKind]} · ` : ''}รพ. {rep.hospCode} · เอกสารตอบรับเลขที่ {rep.repNo} · วันที่{eclaimKind ? 'ออกรายงาน' : 'ตอบกลับ'} {fmtDate(rep.issueDate)}
           </span>
         )}
       </div>
+      {done && <div className="rounded-lg border border-line bg-brand-soft px-4 py-2 text-sm text-ink">{done}</div>}
 
       {error && <Notice>{error}</Notice>}
       {eclaimNotes.length > 0 && <Notice>{eclaimNotes.join(' · ')}</Notice>}
@@ -361,19 +383,8 @@ function SaveTab({ onSaved }: { onSaved: () => void }) {
             </table>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-4">
-            <Button type="button" onClick={() => void save()} disabled={saving}>
-              {saving ? 'กำลังบันทึก…' : `บันทึกผลตอบกลับลงระบบ (${rows.length - skip.size} รายการ)`}
-            </Button>
-            {rep.rawText && (
-              <Button type="button" variant="outline" onClick={() => setShowRaw((v) => !v)}>
-                {showRaw ? 'ซ่อนต้นฉบับ REP' : 'ดูต้นฉบับ REP (แบบ Notepad)'}
-              </Button>
-            )}
-            <span className="text-sm text-ink/70">บันทึกแล้วดูเคสติด C ที่หน้า Code C · สร้างไฟล์ SAP ได้จากปุ่ม "สร้างไฟล์สำหรับ SAP" ในหน้านี้</span>
-          </div>
+          <p className="text-sm text-ink/70">บันทึกแล้วดูเคสติด C ที่หน้า Code C · สร้างไฟล์ SAP ได้จากปุ่ม "สร้างไฟล์สำหรับ SAP" ในหน้านี้</p>
           {showRaw && <RepOriginalView text={rep.rawText} title={`REP ${rep.repNo} · ${fileName}`} />}
-          {done && <div className="rounded-lg border border-line bg-brand-soft px-4 py-2 text-sm text-ink">{done}</div>}
         </>
       )}
     </div>
